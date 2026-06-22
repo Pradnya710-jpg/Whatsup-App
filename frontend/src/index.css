@@ -1,0 +1,50 @@
+@import "tailwindcss";
+
+@theme {
+  --color-whatsapp-green: #25d366;
+  --color-whatsapp-teal: #128c7e;
+  --color-whatsapp-dark: #075e54;
+  --color-whatsapp-light: #dcf8c6;
+  --color-chat-bg: #efeae2;
+  --color-sidebar-bg: #f0f2f5;
+  --color-panel-bg: #ffffff;
+  --color-header-bg: #f0f2f5;
+  --color-bubble-in: #ffffff;
+  --color-bubble-out: #d9fdd3;
+  --color-text-primary: #111b21;
+  --color-text-secondary: #667781;
+  --color-icon: #54656f;
+  --color-divider: #e9edef;
+  --color-unread-badge: #25d366;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  font-family: 'Segoe UI', system-ui, -apple-system, sans-serif;
+  background-color: #f0f2f5;
+}
+
+#root {
+  width: 100%;
+  height: 100vh;
+  overflow: hidden;
+}
+
+/* Custom scrollbar */
+::-webkit-scrollbar {
+  width: 6px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: #ccc;
+  border-radius: 3px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: #aaa;
+}
