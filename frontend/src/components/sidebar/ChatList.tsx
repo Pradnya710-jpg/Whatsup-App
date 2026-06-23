@@ -79,7 +79,11 @@ export default function ChatList({ chats, onSelect }: Props) {
               </div>
               <div className="flex justify-between items-center mt-0.5">
                 <p className="text-xs text-[#667781] truncate">
-                  {chat.lastMessage?.content ?? 'No messages yet'}
+                  {chat.lastMessage
+                    ? chat.lastMessage.type === 'image' ? '📷 Photo'
+                    : chat.lastMessage.type === 'video' ? '🎥 Video'
+                    : chat.lastMessage.content || 'No messages yet'
+                    : 'No messages yet'}
                 </p>
                 {chat.unreadCount > 0 && (
                   <span className="ml-2 flex-shrink-0 bg-[#25d366] text-white text-xs rounded-full w-5 h-5 flex items-center justify-center font-medium">

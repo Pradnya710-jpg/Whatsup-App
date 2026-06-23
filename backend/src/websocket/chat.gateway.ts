@@ -83,7 +83,20 @@ export class ChatGateway implements OnGatewayConnection, OnGatewayDisconnect {
 
       // Mark user online and notify their chat contacts
       await this.userModel.findByIdAndUpdate(userId, { isOnline: true }).exec();
-      await this.broadcastPresence(userId, true);
+      const peerIds = await this.broadcastPresence(userId, true);
+
+      // Tell the newly connected user which of their contacts are already online
+      if (peerIds.size > 0) {
+        const onlinePeers = await this.userModel
+          .find({ _id: { $in: [...peerIds] }, isOnline: true })
+          .select('_id')
+          .lean()
+          .exec();
+
+        for (const peer of onlinePeers) {
+          client.emit('user:online', { userId: (peer._id as { toString(): string }).toString(), isOnline: true });
+        }
+      }
 
       this.logger.info({ userId, socketId: client.id }, 'Socket connected');
     } catch {
@@ -97,13 +110,13 @@ export class ChatGateway implements OnGatewayConnection, OnGatewayDisconnect {
 
     const lastSeen = new Date();
     await this.userModel.findByIdAndUpdate(userId, { isOnline: false, lastSeen }).exec();
-    await this.broadcastPresence(userId, false, lastSeen);
+    await this.broadcastPresence(userId, false, lastSeen); // return value not needed on disconnect
 
     this.logger.info({ userId, socketId: client.id }, 'Socket disconnected');
   }
 
   // ─── PRESENCE BROADCAST ──────────────────────────────────────────────────────
-  private async broadcastPresence(userId: string, isOnline: boolean, lastSeen?: Date): Promise<void> {
+  private async broadcastPresence(userId: string, isOnline: boolean, lastSeen?: Date): Promise<Set<string>> {
     // Find every chat this user participates in, collect unique peer IDs
     const chats = await this.chatModel
       .find({ 'participants.userId': userId })
@@ -127,6 +140,8 @@ export class ChatGateway implements OnGatewayConnection, OnGatewayDisconnect {
     for (const peerId of peerIds) {
       this.server.to(`user:${peerId}`).emit(event, payload);
     }
+
+    return peerIds;
   }
 
   // ─── JOIN CHAT ROOM ──────────────────────────────────────────────────────────

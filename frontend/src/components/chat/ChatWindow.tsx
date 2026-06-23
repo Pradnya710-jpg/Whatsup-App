@@ -1,8 +1,9 @@
 import { useState, useEffect, useRef } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { formatDistanceToNow } from 'date-fns';
-import { Send, Smile, Paperclip, Mic, Phone, Video, MoreVertical, ArrowLeft, Users, X } from 'lucide-react';
+import { Send, Smile, Paperclip, Mic, Phone, Video, MoreVertical, ArrowLeft, Users, X, ImageIcon } from 'lucide-react';
 import { chatApi } from '../../api/chat';
+import { mediaApi } from '../../api/media';
 import { useChatStore } from '../../store/chatStore';
 import { useAuthStore } from '../../store/authStore';
 import { getSocket } from '../../socket/socket';
@@ -14,7 +15,6 @@ interface Props {
   chatId: string;
 }
 
-// Animated typing dots
 function TypingDots() {
   return (
     <>
@@ -40,13 +40,16 @@ function TypingDots() {
 export default function ChatWindow({ chatId }: Props) {
   const [text, setText] = useState('');
   const [sending, setSending] = useState(false);
+  const [uploading, setUploading] = useState(false);
   const [groupInfoOpen, setGroupInfoOpen] = useState(false);
   const [replyingTo, setReplyingTo] = useState<Message | null>(null);
+  // Preview of the selected image before upload completes
+  const [mediaPreview, setMediaPreview] = useState<{ src: string; file: File } | null>(null);
 
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const typingTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const isTypingRef = useRef(false);
-  const replyBarRef = useRef<HTMLDivElement>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
 
   const { messages, setMessages, addMessage, chats, setActiveChat, typingUsers } = useChatStore();
   const currentUser = useAuthStore((s) => s.user);
@@ -59,25 +62,19 @@ export default function ChatWindow({ chatId }: Props) {
     ? chat?.participants.find((p) => p.userId !== currentUser?.id)
     : null;
 
-  const chatName = isGroup
-    ? (chat?.name ?? 'Group')
-    : (otherParticipant?.name ?? 'Chat');
-
+  const chatName = isGroup ? (chat?.name ?? 'Group') : (otherParticipant?.name ?? 'Chat');
   const chatAvatar = isGroup ? chat?.avatarUrl : otherParticipant?.avatarUrl;
 
-  // Typing indicator text
+  // Typing indicator
   const typingUserIds = (typingUsers[chatId] ?? []).filter((uid) => uid !== currentUser?.id);
   const typingNames = typingUserIds
-    .map((uid) => chat?.participants.find((p) => p.userId === uid)?.name ?? 'Someone')
-    .filter(Boolean);
-
+    .map((uid) => chat?.participants.find((p) => p.userId === uid)?.name ?? 'Someone');
   const typingText =
     typingNames.length === 0 ? null
     : typingNames.length === 1 ? `${typingNames[0]} is typing…`
     : typingNames.length === 2 ? `${typingNames[0]} and ${typingNames[1]} are typing…`
     : 'Several people are typing…';
 
-  // Header subtitle: typing > online > last seen
   const subtitle = typingText
     ?? (isGroup
       ? `${chat?.participants.length ?? 0} members`
@@ -86,8 +83,6 @@ export default function ChatWindow({ chatId }: Props) {
         : otherParticipant?.lastSeen
           ? `last seen ${formatDistanceToNow(new Date(otherParticipant.lastSeen), { addSuffix: true })}`
           : '');
-
-  const subtitleIsTyping = Boolean(typingText);
 
   useQuery({
     queryKey: ['messages', chatId],
@@ -101,13 +96,11 @@ export default function ChatWindow({ chatId }: Props) {
     enabled: !!chatId,
   });
 
-  // Join the chat room for real-time events
   useEffect(() => {
     const socket = getSocket();
     socket.emit('chat:join', { chatId });
     return () => {
       socket.emit('chat:leave', { chatId });
-      // Stop typing if we leave the chat
       if (isTypingRef.current) {
         socket.emit('typing:stop', { chatId });
         isTypingRef.current = false;
@@ -119,20 +112,19 @@ export default function ChatWindow({ chatId }: Props) {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [chatMessages, typingText]);
 
-  // Clear reply state when chat changes
   useEffect(() => {
     setReplyingTo(null);
+    setMediaPreview(null);
   }, [chatId]);
 
+  // ── Typing helpers ───────────────────────────────────────────────────────────
   const handleTextChange = (value: string) => {
     setText(value);
     const socket = getSocket();
-
     if (!isTypingRef.current) {
       isTypingRef.current = true;
       socket.emit('typing:start', { chatId });
     }
-
     if (typingTimeoutRef.current) clearTimeout(typingTimeoutRef.current);
     typingTimeoutRef.current = setTimeout(() => {
       isTypingRef.current = false;
@@ -148,7 +140,15 @@ export default function ChatWindow({ chatId }: Props) {
     }
   };
 
-  const handleSend = async () => {
+  // ── Send helpers ─────────────────────────────────────────────────────────────
+  const relayMessage = (msg: Message) => {
+    const recipientIds = chat?.participants
+      .filter((p) => p.userId !== currentUser?.id)
+      .map((p) => p.userId) ?? [];
+    getSocket().emit('message:relay', { chatId, message: msg, recipientIds });
+  };
+
+  const handleSendText = async () => {
     const content = text.trim();
     if (!content || sending) return;
     setSending(true);
@@ -156,29 +156,61 @@ export default function ChatWindow({ chatId }: Props) {
     stopTyping();
     const replyId = replyingTo?.id;
     setReplyingTo(null);
-
     try {
       const res = await chatApi.sendMessage(chatId, content, 'text', replyId);
       const msg = res.data.data;
       addMessage(chatId, msg);
-
-      const recipientIds = chat?.participants
-        .filter((p) => p.userId !== currentUser?.id)
-        .map((p) => p.userId) ?? [];
-      getSocket().emit('message:relay', { chatId, message: msg, recipientIds });
+      relayMessage(msg);
     } catch {
       setText(content);
-      if (replyId) setReplyingTo(replyingTo);
     } finally {
       setSending(false);
     }
   };
 
-  // Resolve reply-preview sender name
+  // ── File selection ───────────────────────────────────────────────────────────
+  const handleFileSelect = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    e.target.value = ''; // reset so same file can be re-selected
+
+    if (file.type.startsWith('image/')) {
+      const src = URL.createObjectURL(file);
+      setMediaPreview({ src, file });
+    } else {
+      // Non-image (video) — upload immediately with no preview
+      void handleMediaUploadAndSend(file);
+    }
+  };
+
+  // ── Upload + send (called from preview confirm OR directly for video) ────────
+  const handleMediaUploadAndSend = async (file: File, caption = '') => {
+    setUploading(true);
+    setMediaPreview(null);
+    try {
+      const uploadRes = await mediaApi.upload(file);
+      const { url, mimeType } = uploadRes.data.data;
+      const type = mimeType.startsWith('video/') ? 'video' : 'image';
+      const replyId = replyingTo?.id;
+      setReplyingTo(null);
+
+      const res = await chatApi.sendMessage(chatId, caption, type, replyId, url);
+      const msg = res.data.data;
+      addMessage(chatId, msg);
+      relayMessage(msg);
+    } catch (err) {
+      console.error('Media upload failed', err);
+    } finally {
+      setUploading(false);
+    }
+  };
+
   const getParticipantName = (senderId: string) => {
     if (senderId === currentUser?.id) return 'You';
     return chat?.participants.find((p) => p.userId === senderId)?.name ?? 'Unknown';
   };
+
+  const isBusy = sending || uploading;
 
   return (
     <>
@@ -191,13 +223,19 @@ export default function ChatWindow({ chatId }: Props) {
         />
       )}
 
+      {/* Hidden file input */}
+      <input
+        ref={fileInputRef}
+        type="file"
+        accept="image/jpeg,image/png,image/webp,image/gif,video/mp4,video/webm"
+        className="hidden"
+        onChange={handleFileSelect}
+      />
+
       <div className="flex-1 flex flex-col h-full bg-[#efeae2]">
         {/* Header */}
         <div className="flex items-center gap-3 px-4 py-3 bg-[#f0f2f5] border-b border-[#e9edef]">
-          <button
-            onClick={() => setActiveChat(null)}
-            className="md:hidden p-1 text-[#54656f]"
-          >
+          <button onClick={() => setActiveChat(null)} className="md:hidden p-1 text-[#54656f]">
             <ArrowLeft size={20} />
           </button>
 
@@ -208,9 +246,7 @@ export default function ChatWindow({ chatId }: Props) {
             {chatAvatar ? (
               <img src={chatAvatar} alt={chatName} className="w-full h-full object-cover" />
             ) : isGroup ? (
-              <div className="w-full h-full flex items-center justify-center text-[#667781]">
-                <Users size={20} />
-              </div>
+              <div className="w-full h-full flex items-center justify-center text-[#667781]"><Users size={20} /></div>
             ) : (
               <div className="w-full h-full flex items-center justify-center text-[#667781] font-medium">
                 {chatName[0]?.toUpperCase()}
@@ -224,12 +260,9 @@ export default function ChatWindow({ chatId }: Props) {
           >
             <p className="text-sm font-medium text-[#111b21]">{chatName}</p>
             {subtitle && (
-              <p className={`text-xs ${subtitleIsTyping ? 'text-[#25d366]' : 'text-[#667781]'}`}>
-                {subtitleIsTyping ? (
-                  <span className="flex items-center gap-1">
-                    <TypingDots />
-                    {subtitle}
-                  </span>
+              <p className={`text-xs ${typingText ? 'text-[#25d366]' : 'text-[#667781]'}`}>
+                {typingText ? (
+                  <span className="flex items-center gap-1"><TypingDots />{subtitle}</span>
                 ) : subtitle}
               </p>
             )}
@@ -264,11 +297,21 @@ export default function ChatWindow({ chatId }: Props) {
             />
           ))}
 
-          {/* Typing indicator bubble */}
+          {/* Typing bubble */}
           {typingText && (
             <div className="flex justify-start mb-1">
-              <div className="bg-white rounded-lg rounded-tl-none shadow-sm px-3 py-2 flex items-center gap-1">
+              <div className="bg-white rounded-lg rounded-tl-none shadow-sm px-3 py-2 flex items-center">
                 <TypingDots />
+              </div>
+            </div>
+          )}
+
+          {/* Upload progress placeholder */}
+          {uploading && (
+            <div className="flex justify-end mb-1">
+              <div className="bg-[#d9fdd3] rounded-lg rounded-tr-none shadow-sm px-3 py-2 flex items-center gap-2 max-w-[65%]">
+                <ImageIcon size={18} className="text-[#667781] animate-pulse" />
+                <span className="text-xs text-[#667781]">Uploading…</span>
               </div>
             </div>
           )}
@@ -276,51 +319,97 @@ export default function ChatWindow({ chatId }: Props) {
           <div ref={messagesEndRef} />
         </div>
 
+        {/* Image preview strip (before send) */}
+        {mediaPreview && (
+          <div className="bg-white border-t border-[#e9edef] px-4 py-3 flex items-end gap-3">
+            <div className="relative flex-shrink-0">
+              <img
+                src={mediaPreview.src}
+                alt="preview"
+                className="w-20 h-20 object-cover rounded-lg"
+              />
+              <button
+                onClick={() => setMediaPreview(null)}
+                className="absolute -top-2 -right-2 w-5 h-5 bg-[#54656f] text-white rounded-full flex items-center justify-center"
+              >
+                <X size={11} />
+              </button>
+            </div>
+            <div className="flex-1 flex items-center gap-2">
+              <input
+                type="text"
+                placeholder="Add a caption…"
+                value={text}
+                onChange={(e) => setText(e.target.value)}
+                onKeyDown={(e) => e.key === 'Enter' && !e.shiftKey && void handleMediaUploadAndSend(mediaPreview.file, text.trim())}
+                className="flex-1 bg-[#f0f2f5] rounded-full px-4 py-2 text-sm text-[#111b21] outline-none placeholder:text-[#667781]"
+                autoFocus
+              />
+              <button
+                onClick={() => void handleMediaUploadAndSend(mediaPreview.file, text.trim())}
+                className="p-2.5 rounded-full bg-[#25d366] text-white hover:bg-[#20bc5a] transition-colors"
+              >
+                <Send size={20} />
+              </button>
+            </div>
+          </div>
+        )}
+
         {/* Reply preview bar */}
-        {replyingTo && (
-          <div ref={replyBarRef} className="flex items-center gap-3 px-4 py-2 bg-white border-t border-[#e9edef]">
+        {replyingTo && !mediaPreview && (
+          <div className="flex items-center gap-3 px-4 py-2 bg-white border-t border-[#e9edef]">
             <div className="flex-1 border-l-4 border-[#25d366] pl-3 min-w-0">
               <p className="text-xs font-semibold text-[#25d366] truncate">
                 {getParticipantName(replyingTo.senderId)}
               </p>
-              <p className="text-xs text-[#667781] truncate">{replyingTo.content}</p>
+              <p className="text-xs text-[#667781] truncate">
+                {replyingTo.type === 'image' ? '📷 Photo' : replyingTo.content}
+              </p>
             </div>
-            <button
-              onClick={() => setReplyingTo(null)}
-              className="flex-shrink-0 p-1 text-[#54656f] hover:text-[#111b21]"
-            >
+            <button onClick={() => setReplyingTo(null)} className="flex-shrink-0 p-1 text-[#54656f] hover:text-[#111b21]">
               <X size={18} />
             </button>
           </div>
         )}
 
-        {/* Input */}
-        <div className="flex items-center gap-2 px-3 py-3 bg-[#f0f2f5]">
-          <button className="p-2 rounded-full text-[#54656f] hover:bg-[#e9edef]"><Smile size={22} /></button>
-          <button className="p-2 rounded-full text-[#54656f] hover:bg-[#e9edef]"><Paperclip size={22} /></button>
-          <input
-            type="text"
-            placeholder="Type a message"
-            value={text}
-            onChange={(e) => handleTextChange(e.target.value)}
-            onKeyDown={(e) => e.key === 'Enter' && !e.shiftKey && handleSend()}
-            onBlur={stopTyping}
-            className="flex-1 bg-white rounded-full px-4 py-2.5 text-sm text-[#111b21] outline-none placeholder:text-[#667781]"
-          />
-          {text.trim() ? (
+        {/* Text input (hidden when showing image preview) */}
+        {!mediaPreview && (
+          <div className="flex items-center gap-2 px-3 py-3 bg-[#f0f2f5]">
+            <button className="p-2 rounded-full text-[#54656f] hover:bg-[#e9edef]"><Smile size={22} /></button>
             <button
-              onClick={handleSend}
-              disabled={sending}
-              className="p-2.5 rounded-full bg-[#25d366] text-white hover:bg-[#20bc5a] transition-colors disabled:opacity-60"
+              onClick={() => fileInputRef.current?.click()}
+              disabled={isBusy}
+              className="p-2 rounded-full text-[#54656f] hover:bg-[#e9edef] disabled:opacity-50"
             >
-              <Send size={20} />
+              <Paperclip size={22} />
             </button>
-          ) : (
-            <button className="p-2.5 rounded-full bg-[#25d366] text-white hover:bg-[#20bc5a] transition-colors">
-              <Mic size={20} />
-            </button>
-          )}
-        </div>
+            <input
+              type="text"
+              placeholder="Type a message"
+              value={text}
+              onChange={(e) => handleTextChange(e.target.value)}
+              onKeyDown={(e) => e.key === 'Enter' && !e.shiftKey && void handleSendText()}
+              onBlur={stopTyping}
+              className="flex-1 bg-white rounded-full px-4 py-2.5 text-sm text-[#111b21] outline-none placeholder:text-[#667781]"
+            />
+            {text.trim() ? (
+              <button
+                onClick={() => void handleSendText()}
+                disabled={isBusy}
+                className="p-2.5 rounded-full bg-[#25d366] text-white hover:bg-[#20bc5a] transition-colors disabled:opacity-60"
+              >
+                <Send size={20} />
+              </button>
+            ) : (
+              <button
+                disabled={isBusy}
+                className="p-2.5 rounded-full bg-[#25d366] text-white hover:bg-[#20bc5a] transition-colors disabled:opacity-60"
+              >
+                <Mic size={20} />
+              </button>
+            )}
+          </div>
+        )}
       </div>
     </>
   );

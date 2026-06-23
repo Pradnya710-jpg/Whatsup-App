@@ -63,6 +63,7 @@ export class MessageService {
       senderId: new Types.ObjectId(senderId),
       type: dto.type ?? MessageType.TEXT,
       content: dto.content,
+      mediaUrl: dto.mediaUrl ?? null,
       replyTo: dto.replyTo ? new Types.ObjectId(dto.replyTo) : null,
     });
 

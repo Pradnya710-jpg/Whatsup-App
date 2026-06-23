@@ -17,6 +17,7 @@ import { UserModule } from './modules/user/user.module';
 import { ContactModule } from './modules/contact/contact.module';
 import { ChatModule } from './modules/chat/chat.module';
 import { WebsocketModule } from './websocket/websocket.module';
+import { MediaModule } from './modules/media/media.module';
 import { JwtAuthGuard } from './common/guards/jwt-auth.guard';
 import { AppController } from './app.controller';
 
@@ -93,11 +94,9 @@ import { AppController } from './app.controller';
     ContactModule,
     ChatModule,
     WebsocketModule,
-    // GroupModule,
-    // GroupModule (future)
+    MediaModule,
     // PresenceModule,
     // StatusModule,
-    // MediaModule,
     // NotificationModule,
     // ReactionModule,
     // BlockModule,

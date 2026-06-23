@@ -27,11 +27,12 @@ export const chatApi = {
     );
   },
 
-  sendMessage: (chatId: string, content: string, type = 'text', replyTo?: string) =>
+  sendMessage: (chatId: string, content: string, type = 'text', replyTo?: string, mediaUrl?: string) =>
     apiClient.post<ApiResponse<Message>>(`/chats/${chatId}/messages`, {
       content,
       type,
       ...(replyTo ? { replyTo } : {}),
+      ...(mediaUrl ? { mediaUrl } : {}),
     }),
 
   createDirectChat: (userId: string) =>
